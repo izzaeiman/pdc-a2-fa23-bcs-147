@@ -4,7 +4,7 @@ First run  (checkpoint dataset has no model.pt): ImageNet-pretrained ResNet-50, 
 Later runs (checkpoint dataset has model.pt):    load it, 5 epochs on the new batch rows + 30,000 random train.txt images.
 Accuracy is always top-1 on test.txt.  Outputs in /kaggle/working: model.pt, metrics.json, train_log.json
 """
-import glob, json, os, random, sys, time
+import glob, io, json, os, random, sys, time
 from pathlib import Path
 
 import torch
@@ -15,7 +15,7 @@ from torchvision import models, transforms
 
 STUDENT_ID = "FA23-BCS-147"
 SEED, TRAIN_FRAC, TEST_FRAC = 1761651346, 0.7, 0.2
-EPOCHS_FIRST, EPOCHS_RETRAIN, RETRAIN_EXTRA = 18, 5, 30000
+EPOCHS_FIRST, EPOCHS_RETRAIN, RETRAIN_EXTRA = 20, 5, 30000
 BATCH, WORKERS = 128, 4
 OUT = Path("/kaggle/working")
 log = {}
@@ -67,29 +67,56 @@ MEAN, STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
 TF_TRAIN = transforms.Compose([
     transforms.RandomResizedCrop(224, scale=(0.35, 1.0)),
     transforms.RandomHorizontalFlip(),
-    transforms.ColorJitter(0.2, 0.2, 0.2),
     transforms.ToTensor(), transforms.Normalize(MEAN, STD)])
 TF_TEST = transforms.Compose([
-    transforms.Resize(256), transforms.CenterCrop(224),
+    transforms.Resize(224), transforms.CenterCrop(224),
     transforms.ToTensor(), transforms.Normalize(MEAN, STD)])
+
+
+class ByteCache:
+    """All JPEG files read ONCE into one uint8 buffer with 64 parallel readers.
+    Reading files one by one from /kaggle/input inside DataLoader workers is I/O-latency bound
+    (~110 img/s); after this, workers only decode from RAM. One numpy buffer (not a list of bytes)
+    so forked workers share it without copy-on-write."""
+    def __init__(self, ids, img_dir):
+        from concurrent.futures import ThreadPoolExecutor
+        import numpy as np
+        t0 = time.time()
+        def rd(i):
+            with open(img_dir / f"{i}.jpg", "rb") as f:
+                return f.read()
+        with ThreadPoolExecutor(64) as ex:
+            blobs = list(ex.map(rd, ids, chunksize=64))
+        sizes = np.fromiter((len(b) for b in blobs), dtype=np.int64, count=len(blobs))
+        self.off = np.zeros(len(blobs) + 1, dtype=np.int64); np.cumsum(sizes, out=self.off[1:])
+        self.buf = np.empty(int(self.off[-1]), dtype=np.uint8)
+        for k, b in enumerate(blobs):
+            self.buf[self.off[k]:self.off[k + 1]] = np.frombuffer(b, dtype=np.uint8)
+        del blobs
+        self.index = {i: k for k, i in enumerate(ids)}
+        p(f"cached {len(ids)} images ({self.off[-1] / 1e9:.2f} GB) in {time.time() - t0:.0f}s")
+
+    def get(self, iid):
+        k = self.index[iid]
+        return io.BytesIO(self.buf[self.off[k]:self.off[k + 1]].tobytes())
 
 
 class Food(Dataset):
-    def __init__(self, items, img_dir, tf):
-        self.items, self.img_dir, self.tf = items, img_dir, tf  # items: (image_id, class_index)
+    def __init__(self, items, cache, tf):
+        self.items, self.cache, self.tf = items, cache, tf  # items: (image_id, class_index)
 
     def __len__(self):
         return len(self.items)
 
     def __getitem__(self, i):
         iid, y = self.items[i]
-        im = Image.open(self.img_dir / f"{iid}.jpg")
-        im.draft("RGB", (256, 256))  # fast JPEG decode at reduced size (images are <= 512 px)
+        im = Image.open(self.cache.get(iid))
+        im.draft("RGB", (192, 192))  # JPEG decoded at 1/2 scale (512x384 -> 256x192): ~3x faster
         return self.tf(im.convert("RGB")), y
 
 
-def loader(items, img_dir, train):
-    return DataLoader(Food(items, img_dir, TF_TRAIN if train else TF_TEST), batch_size=BATCH,
+def loader(items, cache, train):
+    return DataLoader(Food(items, cache, TF_TRAIN if train else TF_TEST), batch_size=BATCH,
                       shuffle=train, num_workers=WORKERS, pin_memory=True, drop_last=train,
                       persistent_workers=True, prefetch_factor=4)
 
@@ -144,7 +171,6 @@ def main():
     cidx = {c: k for k, c in enumerate(classes)}
     p(f"food-101 at {food}: train={len(train_ids)} test={len(test_ids)} classes={len(classes)}")
     test_items = [(i, cidx[i.split('/')[0]]) for i in test_ids]
-    dl_test = loader(test_items, img_dir, False)
 
     ckpts = [f for f in find_file("model.pt") if "checkpoint" in f]
     model = models.resnet50(weights=models.ResNet50_Weights.IMAGENET1K_V2 if not ckpts else None)
@@ -153,7 +179,9 @@ def main():
     if not ckpts:  # ---------------- FIRST RUN ----------------
         mode, batch_name = "first", "none"
         items = [(i, cidx[i.split('/')[0]]) for i in train_ids]
-        dl = loader(items, img_dir, True)
+        cache = ByteCache(train_ids + test_ids, img_dir)
+        dl = loader(items, cache, True)
+        dl_test = loader(test_items, cache, False)
         scaler = torch.amp.GradScaler()
         # time one epoch on 1 GPU (throw-away copy of the model)
         m1 = models.resnet50(weights=models.ResNet50_Weights.IMAGENET1K_V2)
@@ -188,7 +216,9 @@ def main():
         rnd = random.Random(SEED + int(time.time()))
         extra = rnd.sample(train_ids, RETRAIN_EXTRA)
         items = rows + [(i, cidx[i.split('/')[0]]) for i in extra]
-        dl = loader(items, img_dir, True)
+        cache = ByteCache(sorted({i for i, _ in rows} | set(extra) | set(test_ids)), img_dir)
+        dl = loader(items, cache, True)
+        dl_test = loader(test_items, cache, False)
         scaler = torch.amp.GradScaler()
         model = model.to(dev).to(memory_format=torch.channels_last)
         net = nn.DataParallel(model) if ngpu > 1 else model

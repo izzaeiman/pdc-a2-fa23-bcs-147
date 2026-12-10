@@ -25,7 +25,7 @@ model.eval()
 del ck
 
 TF = transforms.Compose([
-    transforms.Resize(256), transforms.CenterCrop(224), transforms.ToTensor(),
+    transforms.Resize(224), transforms.CenterCrop(224), transforms.ToTensor(),
     transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])])
 
 app = FastAPI(title="Food-101 classifier (FA23-BCS-147)")
@@ -41,7 +41,7 @@ def accuracy():
 async def predict(image: UploadFile = File(...)):
     try:
         im = Image.open(io.BytesIO(await image.read()))
-        im.draft("RGB", (256, 256))
+        im.draft("RGB", (192, 192))
         x = TF(im.convert("RGB")).unsqueeze(0)
     except Exception:
         raise HTTPException(status_code=400, detail="could not read image")

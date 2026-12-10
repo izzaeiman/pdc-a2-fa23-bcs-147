@@ -11,6 +11,7 @@ IMAGE=izzaeiman/fa23-bcs-147-food101
 APP_URL=${APP_URL:-http://localhost:8000}
 PORT=8000
 export KAGGLE_CONFIG_DIR=$WORKSPACE/.kaggle
+trap 'rm -rf "$KAGGLE_CONFIG_DIR"' EXIT   # never leave the Kaggle key in the workspace
 mkdir -p "$KAGGLE_CONFIG_DIR" && cp "$KAGGLE_JSON" "$KAGGLE_CONFIG_DIR/kaggle.json" && chmod 600 "$KAGGLE_CONFIG_DIR/kaggle.json"
 W=$WORKSPACE/work && rm -rf "$W" && mkdir -p "$W/batch" "$W/out" "$W/ckpt"
 
