@@ -1,0 +1,7 @@
+.git
+data/
+kaggle/
+jenkins/
+work/
+*.txt
+!app/requirements.txt

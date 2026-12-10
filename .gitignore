@@ -1,0 +1,5 @@
+app/model/
+work/
+train.txt
+test.txt
+__pycache__/
