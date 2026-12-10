@@ -170,6 +170,8 @@ def main():
     classes = sorted({i.split("/")[0] for i in train_ids})
     cidx = {c: k for k, c in enumerate(classes)}
     p(f"food-101 at {food}: train={len(train_ids)} test={len(test_ids)} classes={len(classes)}")
+    (OUT / "train.txt").write_text("\n".join(train_ids))   # same files split.py writes
+    (OUT / "test.txt").write_text("\n".join(test_ids))
     test_items = [(i, cidx[i.split('/')[0]]) for i in test_ids]
 
     ckpts = [f for f in find_file("model.pt") if "checkpoint" in f]
