@@ -28,8 +28,15 @@ def p(*a):
 # ---------------- locate inputs ----------------
 def find_food_dir():
     hits = glob.glob("/kaggle/input/**/meta/classes.txt", recursive=True)
+    if not hits:  # fallback: dataset mounted as a .zip -> extract once to local scratch
+        zips = [z for z in glob.glob("/kaggle/input/**/*.zip", recursive=True) if "food" in z.lower()]
+        p(f"meta/classes.txt not found, extracting {zips}")
+        if zips:
+            os.makedirs("/kaggle/tmp", exist_ok=True)
+            os.system(f"cd /kaggle/tmp && unzip -q '{zips[0]}'")
+            hits = glob.glob("/kaggle/tmp/**/meta/classes.txt", recursive=True)
     if not hits:
-        sys.exit("Food-101 meta/classes.txt not found under /kaggle/input")
+        sys.exit("Food-101 meta/classes.txt not found")
     return Path(hits[0]).parent.parent
 
 
