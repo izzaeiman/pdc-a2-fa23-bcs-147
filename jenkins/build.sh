@@ -2,6 +2,7 @@
 # Jenkins "Execute shell" step for job pdc-a2 (FA23-BCS-147).
 # Needs credentials bound by Jenkins: KAGGLE_JSON (secret file), DOCKERHUB_USER / DOCKERHUB_TOKEN (username+password).
 # BOOTSTRAP=true runs the first full training without a batch file.
+# DEPLOY_LATEST=true skips (re)training and gates/deploys the latest finished Kaggle kernel output.
 set -euo pipefail
 KUSER=izzaeiman
 KERNEL=$KUSER/pdc-a2-fa23-bcs-147-train
@@ -16,7 +17,9 @@ mkdir -p "$KAGGLE_CONFIG_DIR" && cp "$KAGGLE_JSON" "$KAGGLE_CONFIG_DIR/kaggle.js
 W=$WORKSPACE/work && rm -rf "$W" && mkdir -p "$W/batch" "$W/out" "$W/ckpt"
 
 # ---- (1) find the batch file added/changed by the latest commit ----
-if [ "${BOOTSTRAP:-false}" = "true" ]; then
+if [ "${DEPLOY_LATEST:-false}" = "true" ]; then
+  echo "DEPLOY_LATEST: using the output of the last finished Kaggle run"
+elif [ "${BOOTSTRAP:-false}" = "true" ]; then
   echo "BOOTSTRAP: first full training run (no batch)"
 else
   BATCH=$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- data/ | grep -E '\.csv$' | tail -n1 || true)
@@ -32,11 +35,12 @@ else
   [ "$S" = "ready" ] || { echo "dataset not ready"; exit 1; }
 fi
 
+if [ "${DEPLOY_LATEST:-false}" != "true" ]; then
 # ---- (2) start (re)training on Kaggle, GPU T4 x2 ----
 kaggle kernels push -p kaggle/ --accelerator NvidiaTeslaT4
 
 # ---- (3) poll until finished (40 min timeout; first run allowed longer) ----
-LIMIT=$([ "${BOOTSTRAP:-false}" = "true" ] && echo 150 || echo 40)
+LIMIT=$([ "${BOOTSTRAP:-false}" = "true" ] && echo 300 || echo 40)
 START=$(date +%s); sleep 30
 while true; do
   S=$(kaggle kernels status "$KERNEL" 2>&1 | tail -n1); echo "$(date +%T) $S"
@@ -47,6 +51,7 @@ while true; do
   [ $(( $(date +%s) - START )) -gt $(( LIMIT * 60 )) ] && { echo "Timeout after $LIMIT min"; exit 1; }
   sleep 30
 done
+fi
 
 # ---- (4) download model.pt and metrics.json ----
 kaggle kernels output "$KERNEL" -p "$W/out"
